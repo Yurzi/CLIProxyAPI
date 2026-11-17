@@ -60,6 +60,172 @@ func ApplyOpenAIImageGenerationToolToGeminiDoc(outDoc *ojson.Doc, targetPath str
 	}
 }
 
+// ApplyOpenAIChatImageGenerationToolsToGeminiDoc handles OpenAI Chat Completions
+// requests that enable image generation via tools (type: "image_generation") or
+// tool_choice ("image_generation" or {"type": "image_generation"}), updating
+// generationConfigPath.imageConfig and ensuring responseModalities includes IMAGE and TEXT.
+func ApplyOpenAIChatImageGenerationToolsToGeminiDoc(outDoc *ojson.Doc, generationConfigPath string, root ojson.Result, modelName string) {
+	if outDoc == nil || !root.Exists() {
+		return
+	}
+	imageConfigPath := generationConfigPath + ".imageConfig"
+	modalitiesPath := generationConfigPath + ".responseModalities"
+	hasImageGeneration := false
+
+	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
+		for _, tool := range tools.Array() {
+			if strings.EqualFold(strings.TrimSpace(tool.Get("type").String()), "image_generation") {
+				hasImageGeneration = true
+				ApplyOpenAIImageGenerationToolToGeminiDoc(outDoc, imageConfigPath, tool, modelName)
+			}
+		}
+	}
+	choice := root.Get("tool_choice")
+	if choice.Type == ojson.String && strings.EqualFold(strings.TrimSpace(choice.String()), "image_generation") {
+		hasImageGeneration = true
+	} else if choice.IsObject() && strings.EqualFold(strings.TrimSpace(choice.Get("type").String()), "image_generation") {
+		hasImageGeneration = true
+		ApplyOpenAIImageGenerationToolToGeminiDoc(outDoc, imageConfigPath, choice, modelName)
+	}
+	if !hasImageGeneration {
+		return
+	}
+
+	var modalities []string
+	seen := make(map[string]bool, 2)
+	if existing := outDoc.Get(modalitiesPath); existing.Exists() && existing.IsArray() {
+		for _, mod := range existing.Array() {
+			norm := strings.ToUpper(strings.TrimSpace(mod.String()))
+			if norm != "" && !seen[norm] {
+				seen[norm] = true
+				modalities = append(modalities, norm)
+			}
+		}
+	}
+	for _, required := range []string{"IMAGE", "TEXT"} {
+		if !seen[required] {
+			seen[required] = true
+			modalities = append(modalities, required)
+		}
+	}
+	_ = outDoc.Set(modalitiesPath, modalities)
+}
+
+// ApplyOpenAIImageFormatToInteractionsDoc maps OpenAI modalities, image_config,
+// and image_generation tools onto Interactions API response_format entries.
+func ApplyOpenAIImageFormatToInteractionsDoc(outDoc *ojson.Doc, root ojson.Result, modelName string) {
+	if outDoc == nil || !root.Exists() {
+		return
+	}
+	var modalities []string
+	seenModalities := make(map[string]bool, 2)
+	if mods := root.Get("modalities"); mods.Exists() && mods.IsArray() {
+		for _, mod := range mods.Array() {
+			normalized := strings.ToLower(strings.TrimSpace(mod.String()))
+			if normalized == "" || seenModalities[normalized] {
+				continue
+			}
+			seenModalities[normalized] = true
+			modalities = append(modalities, normalized)
+		}
+	}
+
+	tempDoc := ojson.NewDocString(`{}`)
+	hasImageGeneration := false
+	explicitImageToolChoice := false
+	var candidateCount int64
+
+	if tools := root.Get("tools"); tools.Exists() && tools.IsArray() {
+		for _, tool := range tools.Array() {
+			if strings.EqualFold(strings.TrimSpace(tool.Get("type").String()), "image_generation") {
+				hasImageGeneration = true
+				ApplyOpenAIImageGenerationToolToGeminiDoc(tempDoc, "imageConfig", tool, modelName)
+				if n := tool.Get("n"); n.Exists() && n.Type == ojson.Number && n.Int() > candidateCount {
+					candidateCount = n.Int()
+				}
+			}
+		}
+	}
+	choice := root.Get("tool_choice")
+	if choice.Type == ojson.String && strings.EqualFold(strings.TrimSpace(choice.String()), "image_generation") {
+		hasImageGeneration = true
+		explicitImageToolChoice = true
+	} else if choice.IsObject() && strings.EqualFold(strings.TrimSpace(choice.Get("type").String()), "image_generation") {
+		hasImageGeneration = true
+		explicitImageToolChoice = true
+		ApplyOpenAIImageGenerationToolToGeminiDoc(tempDoc, "imageConfig", choice, modelName)
+		if n := choice.Get("n"); n.Exists() && n.Type == ojson.Number && n.Int() > candidateCount {
+			candidateCount = n.Int()
+		}
+	}
+	if imgCfg := root.Get("image_config"); imgCfg.Exists() && imgCfg.IsObject() {
+		ApplyOpenAIImageConfigToGeminiDoc(tempDoc, "imageConfig", imgCfg, modelName)
+	} else if imgCfgCamel := root.Get("imageConfig"); imgCfgCamel.Exists() && imgCfgCamel.IsObject() {
+		ApplyOpenAIImageConfigToGeminiDoc(tempDoc, "imageConfig", imgCfgCamel, modelName)
+	}
+	if candidateCount > 1 {
+		_ = outDoc.Set("generation_config.candidate_count", candidateCount)
+	}
+
+	if hasImageGeneration {
+		if explicitImageToolChoice && len(modalities) == 0 {
+			seenModalities["image"] = true
+			modalities = append(modalities, "image")
+		} else {
+			for _, reqMod := range []string{"image", "text"} {
+				if !seenModalities[reqMod] {
+					seenModalities[reqMod] = true
+					modalities = append(modalities, reqMod)
+				}
+			}
+		}
+	}
+
+	imgOpts := tempDoc.Get("imageConfig")
+	hasImgOpts := imgOpts.Exists() && imgOpts.IsObject() && len(imgOpts.Map()) > 0
+	if len(modalities) == 0 && !hasImgOpts {
+		return
+	}
+
+	buildImageEntry := func() []byte {
+		entryDoc := ojson.NewDocString(`{"type":"image"}`)
+		if hasImgOpts {
+			if ar := firstStringField(imgOpts, "aspectRatio", "aspect_ratio"); ar != "" {
+				_ = entryDoc.Set("aspect_ratio", ar)
+			}
+			if sz := firstStringField(imgOpts, "imageSize", "image_size"); sz != "" {
+				_ = entryDoc.Set("image_size", sz)
+			}
+		}
+		return entryDoc.Bytes()
+	}
+
+	var entries [][]byte
+	addedImage := false
+	for _, mod := range modalities {
+		if mod == "image" {
+			entries = append(entries, buildImageEntry())
+			addedImage = true
+			continue
+		}
+		entryDoc := ojson.NewDocString(`{"type":""}`)
+		_ = entryDoc.Set("type", mod)
+		entries = append(entries, entryDoc.Bytes())
+	}
+	if hasImgOpts && !addedImage {
+		entries = append(entries, buildImageEntry())
+	}
+
+	if len(entries) == 1 {
+		_ = outDoc.SetRawBytes("response_format", entries[0])
+	} else if len(entries) > 1 {
+		outDoc.SetRaw("response_format", "[]")
+		for _, entry := range entries {
+			_ = outDoc.SetRawBytes("response_format.-1", entry)
+		}
+	}
+}
+
 func applyOpenAIImageFieldsToGeminiDoc(outDoc *ojson.Doc, targetPath string, obj ojson.Result, modelName string, forwardExtras bool) {
 	if outDoc == nil || !obj.Exists() || !obj.IsObject() {
 		return

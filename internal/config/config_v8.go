@@ -434,7 +434,7 @@ func IsAllowedV8GroupField(provider, field string) bool {
 	if (provider == "gemini" || provider == "interactions") && field == "allow-vertex-signatures" {
 		return true
 	}
-	return provider == "codex" && field == "disable-image-generation"
+	return provider == "codex" && (field == "disable-image-generation" || field == "instruction-role")
 }
 
 // ExpandV8Groups validates credential groups and merges key overrides.

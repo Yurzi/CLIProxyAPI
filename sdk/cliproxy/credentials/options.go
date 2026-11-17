@@ -59,6 +59,11 @@ func ApplyCodexOptions(provider string, entry config.CodexKey, attrs map[string]
 	if provider == "codex" && entry.DisableImageGeneration != nil {
 		attrs[auth.AttributeCodexDisableImageGeneration] = entry.DisableImageGeneration.String()
 	}
+	if provider == "codex" {
+		if role := internalconfig.NormalizeCodexInstructionRole(entry.InstructionRole); role != "" {
+			attrs[auth.AttributeCodexInstructionRole] = role
+		}
+	}
 }
 
 // ApplyCompatibilityOptions projects the effective OpenAI-compatible provider settings.
@@ -203,6 +208,11 @@ func ApplyStoredOptions(provider string, options map[string]any, attrs map[strin
 			case "alpha-search":
 				delete(attrs, auth.AttributeCodexAlphaSearch)
 			}
+		}
+	}
+	if rawRole, exists := options["instruction-role"]; exists {
+		if str, ok := rawRole.(string); ok && internalconfig.NormalizeCodexInstructionRole(str) == "" {
+			delete(attrs, auth.AttributeCodexInstructionRole)
 		}
 	}
 	if common.SupportPromptCacheKey != nil {

@@ -269,6 +269,9 @@ func convertOpenAIRequestToAntigravityChat(modelName string, inputRawJSON []byte
 	// Map OpenAI modalities -> Antigravity request.generationConfig.responseModalities
 	common.ApplyOpenAIModalitiesToGeminiDoc(outDoc, "request.generationConfig.responseModalities", ojson.GetBytesNoCopy(rawJSON, "modalities"))
 
+	// Handle image_generation tool / tool_choice before explicit image_config so image_config takes precedence.
+	common.ApplyOpenAIChatImageGenerationToolsToGeminiDoc(outDoc, "request.generationConfig", ojson.ParseBytes(rawJSON), modelName)
+
 	// OpenRouter/OpenAI-style image_config support (including Nano Banana 3 parameters)
 	if imgCfg := ojson.GetBytesNoCopy(rawJSON, "image_config"); imgCfg.Exists() && imgCfg.IsObject() {
 		common.ApplyOpenAIImageConfigToGeminiDoc(outDoc, "request.generationConfig.imageConfig", imgCfg, modelName)
@@ -864,6 +867,12 @@ func applyOpenAIToolChoiceToAntigravityDoc(outDoc *ojson.Doc, rawJSON []byte, fu
 
 	toolChoice := ojson.GetBytesNoCopy(rawJSON, "tool_choice")
 	if !toolChoice.Exists() || toolChoice.Type == ojson.Null {
+		return
+	}
+	if toolChoice.Type == ojson.String && strings.EqualFold(toolChoice.String(), "image_generation") {
+		return
+	}
+	if toolChoice.IsObject() && strings.EqualFold(toolChoice.Get("type").String(), "image_generation") {
 		return
 	}
 

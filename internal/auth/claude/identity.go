@@ -207,6 +207,22 @@ func parseOptionalMetadataBool(raw any) *bool {
 	return nil
 }
 
+// ReadMetadataBool reads a bool-valued metadata entry under the metadata
+// lock, so it cannot observe a map being concurrently written by another path.
+func ReadMetadataBool(metadata *map[string]any, key string) bool {
+	if metadata == nil {
+		return false
+	}
+	claudeDevicePoolMu.Lock()
+	defer claudeDevicePoolMu.Unlock()
+
+	if *metadata == nil {
+		return false
+	}
+	value, _ := (*metadata)[key].(bool)
+	return value
+}
+
 // ReadMetadataBoolPtr reads an optional boolean metadata entry (stored as a
 // JSON bool or "true"/"false" string) under the metadata lock.
 func ReadMetadataBoolPtr(metadata *map[string]any, key string) *bool {

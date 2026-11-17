@@ -1678,7 +1678,11 @@ func requestToFormat(provider string, executor ProviderExecutor, req cliproxyexe
 		}
 	}
 	source := opts.SourceFormat.String()
-	if source == "openai-image" || source == "openai-video" || source == "openai-speech" || opts.SourceFormat == sdktranslator.FormatOpenAIDecisions {
+	switch source {
+	case "openai-image", "openai-video", "openai-speech", "openai-embedding", "openai-rerank", "openai-transcription", "openai-translation":
+		return opts.SourceFormat
+	}
+	if opts.SourceFormat == sdktranslator.FormatOpenAIDecisions {
 		return opts.SourceFormat
 	}
 	if opts.Alt == "responses/compact" && !opts.Stream {

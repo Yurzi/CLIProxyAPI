@@ -99,6 +99,9 @@ func convertOpenAIRequestToGemini(modelName string, inputRawJSON []byte, _ bool)
 	// Map OpenAI modalities -> Gemini generationConfig.responseModalities
 	common.ApplyOpenAIModalitiesToGeminiDoc(outDoc, "generationConfig.responseModalities", ojson.GetBytesNoCopy(rawJSON, "modalities"))
 
+	// Handle image_generation tool / tool_choice before explicit image_config so image_config takes precedence.
+	common.ApplyOpenAIChatImageGenerationToolsToGeminiDoc(outDoc, "generationConfig", ojson.ParseBytes(rawJSON), modelName)
+
 	// OpenRouter/OpenAI-style image_config support (including Nano Banana 3 parameters)
 	if imgCfg := ojson.GetBytesNoCopy(rawJSON, "image_config"); imgCfg.Exists() && imgCfg.IsObject() {
 		common.ApplyOpenAIImageConfigToGeminiDoc(outDoc, "generationConfig.imageConfig", imgCfg, modelName)
@@ -472,6 +475,8 @@ func convertOpenAIRequestToGemini(modelName string, inputRawJSON []byte, _ bool)
 		}
 
 		switch toolChoiceType {
+		case "image_generation":
+			// Image generation tool choice does not configure functionCallingConfig.
 		case "auto":
 			if hasStrictTool {
 				_ = outDoc.Set("toolConfig.functionCallingConfig.mode", "VALIDATED")
