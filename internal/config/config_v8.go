@@ -400,14 +400,15 @@ var sharedKeyFields = map[string]bool{
 	"connection-pool": true,
 }
 
+// providerSharedKeyFields lists group-level fields supported by a single API-key family.
+var providerSharedKeyFields = map[string]map[string]bool{
+	"codex":        {"disable-image-generation": true, "instruction-role": true},
+	"gemini":       {"allow-vertex-signatures": true},
+	"interactions": {"allow-vertex-signatures": true},
+}
+
 func isAllowedV8GroupField(provider, field string) bool {
-	if sharedKeyFields[field] {
-		return true
-	}
-	if (provider == "gemini" || provider == "interactions") && field == "allow-vertex-signatures" {
-		return true
-	}
-	return provider == "codex" && field == "disable-image-generation"
+	return sharedKeyFields[field] || providerSharedKeyFields[provider][field]
 }
 
 func expandV8Groups(groups *yaml.Node, provider string) (*yaml.Node, error) {

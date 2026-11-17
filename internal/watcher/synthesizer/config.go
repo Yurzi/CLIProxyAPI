@@ -337,6 +337,11 @@ func (s *ConfigSynthesizer) synthesizeCodexStyleKeys(ctx *SynthesisContext, entr
 		if provider == "codex" && entry.DisableImageGeneration != nil {
 			attrs[coreauth.AttributeCodexDisableImageGeneration] = entry.DisableImageGeneration.String()
 		}
+		if provider == "codex" {
+			if role := config.NormalizeCodexInstructionRole(entry.InstructionRole); role != "" {
+				attrs[coreauth.AttributeCodexInstructionRole] = role
+			}
+		}
 		if hash := diff.ComputeCodexModelsHash(entry.Models); hash != "" {
 			attrs["models_hash"] = hash
 		}

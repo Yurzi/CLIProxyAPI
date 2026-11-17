@@ -69,6 +69,15 @@ func ApplyPayloadConfigWithRequestForExecutorDoc(cfg *config.Config, targetExecu
 	_, _ = applyPayloadConfigWithTrackedPathsForExecutorAndAuthDoc(cfg, targetExecutor, model, protocol, fromProtocol, root, doc, original, requestedModel, requestPath, headers, nil, sourceModelIDs)
 }
 
+// PayloadRulesConfigured reports whether any user payload rule is configured.
+func PayloadRulesConfigured(cfg *config.Config) bool {
+	if cfg == nil {
+		return false
+	}
+	rules := cfg.Payload
+	return len(rules.Default) != 0 || len(rules.DefaultRaw) != 0 || len(rules.Override) != 0 || len(rules.OverrideRaw) != 0 || len(rules.Replace) != 0 || len(rules.Filter) != 0
+}
+
 func isCodexTargetExecutor(targetExecutor string) bool {
 	te := strings.ToLower(strings.TrimSpace(targetExecutor))
 	return te == "codex" || te == "codex-websockets" || te == "codex_websockets"
@@ -234,7 +243,7 @@ func applyPayloadConfigWithTrackedPathsForExecutorAndAuthDocWithHooks(cfg *confi
 	modelPath := buildPayloadPath(root, "model")
 	if cfg != nil {
 		rules = cfg.Payload
-		hasPayloadRules = len(rules.Default) != 0 || len(rules.DefaultRaw) != 0 || len(rules.Override) != 0 || len(rules.OverrideRaw) != 0 || len(rules.Replace) != 0 || len(rules.Filter) != 0
+		hasPayloadRules = PayloadRulesConfigured(cfg)
 		if hasPayloadRules {
 			candidates = payloadModelCandidates(model, requestedModel, sourceModelIDs...)
 		}

@@ -18,6 +18,7 @@ const (
 	AttributeCodexAlphaSearch            = "codex_alpha_search"
 	AttributeCodexDisableCloaking        = "codex_disable_cloaking"
 	AttributeCodexDisableImageGeneration = "codex_disable_image_generation"
+	AttributeCodexInstructionRole        = "codex_instruction_role"
 	AttributeConfigIndex                 = "config_index"
 	AttributePath                        = "path"
 	AttributeRuntimeOnly                 = "runtime_only"
