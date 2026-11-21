@@ -9,6 +9,7 @@ import (
 	applypatch "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/apply-patch"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/signature"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
@@ -146,7 +147,7 @@ func convertOpenAIResponsesRequestToInteractions(modelName string, inputRawJSON 
 		setResponsesInputOnInteractionsDoc(outDoc, input, skipLeadingInput, preservedLeadingSteps, forAntigravity, replayDevin, devinModel, &drops)
 	}
 	appendResponsesToolsToInteractionsDoc(outDoc, root, forAntigravity, forDevin)
-	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
+	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() && !isResponsesImageGenerationToolChoice(toolChoice) {
 		if toolChoice.IsObject() {
 			tcRaw := []byte(toolChoice.Raw)
 			fnName := firstNonEmpty(toolChoice.Get("function.name").String(), toolChoice.Get("name").String(), toolChoice.Get("custom.name").String())
@@ -187,6 +188,7 @@ func convertOpenAIResponsesRequestToInteractions(modelName string, inputRawJSON 
 	} else if format := root.Get("text.format"); format.Exists() {
 		_ = outDoc.SetRaw("response_format", format.Raw)
 	}
+	geminicommon.ApplyOpenAIImageFormatToInteractionsDoc(outDoc, root, model)
 	if isAntigravityModel(model) {
 		if maxOutputTokens := firstExisting(root.Get("max_output_tokens"), root.Get("max_tokens"), root.Get("max_completion_tokens")); maxOutputTokens.Exists() && !root.Get("agent_config.max_total_tokens").Exists() {
 			_ = outDoc.Set("agent_config.max_total_tokens", maxOutputTokens.Int())
@@ -876,6 +878,13 @@ func interactionsTextStep(stepType, text string) []byte {
 	_ = stepDoc.Set("type", stepType)
 	_ = stepDoc.Set("content.0.text", text)
 	return stepDoc.Bytes()
+}
+
+func isResponsesImageGenerationToolChoice(toolChoice ojson.Result) bool {
+	if toolChoice.Type == ojson.String {
+		return strings.EqualFold(strings.TrimSpace(toolChoice.String()), "image_generation")
+	}
+	return toolChoice.IsObject() && strings.EqualFold(strings.TrimSpace(toolChoice.Get("type").String()), "image_generation")
 }
 
 func appendResponsesToolsToInteractionsDoc(outDoc *ojson.Doc, root ojson.Result, forAntigravity bool, forDevin bool) {

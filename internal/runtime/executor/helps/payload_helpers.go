@@ -1672,11 +1672,16 @@ func PayloadRequestPathFromContext(ctx context.Context) string {
 // Gemini-family targets when multimedia.disable-image-generation disables image generation
 // for the inbound requestPath. Explicit payload.override rules still run afterward.
 func StripDisabledResponsesImageGenerationPayload(cfg *config.Config, requestPath string, from, to sdktranslator.Format, payload []byte) []byte {
-	if cfg == nil || len(payload) == 0 || from != sdktranslator.FormatOpenAIResponse {
+	if cfg == nil || len(payload) == 0 {
+		return payload
+	}
+	switch from {
+	case sdktranslator.FormatOpenAIResponse, sdktranslator.FormatOpenAI:
+	default:
 		return payload
 	}
 	switch to {
-	case sdktranslator.FormatGemini, sdktranslator.FormatAntigravity:
+	case sdktranslator.FormatGemini, sdktranslator.FormatAntigravity, sdktranslator.FormatInteractions:
 	default:
 		return payload
 	}

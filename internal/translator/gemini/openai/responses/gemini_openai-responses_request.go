@@ -649,34 +649,59 @@ func ModelSupportsImageGeneration(modelID string) bool {
 		if info == nil {
 			continue
 		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.ID)), "imagen-") {
-			return false
+		if supportsGeminiGenerateContentImageInfo(info) {
+			return true
 		}
-		hasImageOut := false
-		for _, mod := range info.SupportedOutputModalities {
-			if strings.EqualFold(strings.TrimSpace(mod), "image") {
-				hasImageOut = true
+		if isGeminiFamilyModelType(info.Type) {
+			if metaID := strings.TrimSpace(info.MetadataModelID); metaID != "" {
+				if supportsGeminiGenerateContentImageInfo(registry.LookupModelInfo(metaID)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isGeminiFamilyModelType(modelType string) bool {
+	switch strings.ToLower(strings.TrimSpace(modelType)) {
+	case "gemini", "vertex", "aistudio", "antigravity", "gemini-cli", "gemini-interactions":
+		return true
+	default:
+		return false
+	}
+}
+
+func supportsGeminiGenerateContentImageInfo(info *registry.ModelInfo) bool {
+	if info == nil {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(info.ID)), "imagen-") {
+		return false
+	}
+	hasImageOut := false
+	for _, mod := range info.SupportedOutputModalities {
+		if strings.EqualFold(strings.TrimSpace(mod), "image") {
+			hasImageOut = true
+			break
+		}
+	}
+	if !hasImageOut {
+		return false
+	}
+	if len(info.SupportedGenerationMethods) > 0 {
+		supportsGC := false
+		for _, m := range info.SupportedGenerationMethods {
+			if strings.EqualFold(strings.TrimSpace(m), "generateContent") {
+				supportsGC = true
 				break
 			}
 		}
-		if !hasImageOut {
+		if !supportsGC {
 			return false
 		}
-		if len(info.SupportedGenerationMethods) > 0 {
-			supportsGC := false
-			for _, m := range info.SupportedGenerationMethods {
-				if strings.EqualFold(strings.TrimSpace(m), "generateContent") {
-					supportsGC = true
-					break
-				}
-			}
-			if !supportsGC {
-				return false
-			}
-		}
-		return true
 	}
-	return false
+	return true
 }
 
 // AllowsResponsesImageGenerationToolChoice reports whether tool_choice permits

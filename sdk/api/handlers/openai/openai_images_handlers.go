@@ -343,7 +343,7 @@ func isOpenAICompatImagesModel(model string) bool {
 
 func isGeminiImageProviderType(modelType string) bool {
 	switch strings.ToLower(strings.TrimSpace(modelType)) {
-	case "gemini", "vertex", "aistudio", "antigravity", "gemini-cli":
+	case "gemini", "vertex", "aistudio", "antigravity", "gemini-cli", "gemini-interactions":
 		return true
 	default:
 		return false
@@ -408,6 +408,20 @@ func isGeminiImagesModel(model string) bool {
 		}
 		if isGeminiGenerateContentImageModelInfo(info) {
 			return true
+		}
+		if info != nil && isGeminiImageProviderType(info.Type) {
+			if metaID := strings.TrimSpace(info.MetadataModelID); metaID != "" {
+				var metaInfo *registry.ModelInfo
+				if prefix != "" {
+					metaInfo = registry.LookupModelInfo(metaID, prefix)
+				}
+				if metaInfo == nil {
+					metaInfo = registry.LookupModelInfo(metaID)
+				}
+				if isGeminiGenerateContentImageModelInfo(metaInfo) {
+					return true
+				}
+			}
 		}
 	}
 	return false

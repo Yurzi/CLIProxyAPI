@@ -116,6 +116,58 @@ func TestImagesModelValidationAllowsOpenAICompatImageModels(t *testing.T) {
 	}
 }
 
+func TestImagesModelValidationAllowsNanoBanana21AndMetadataAliases(t *testing.T) {
+	modelRegistry := registry.GetGlobalRegistry()
+	clientID := "test-gemini-alias-image-model-validation"
+	modelRegistry.RegisterClient(clientID, "gemini", []*registry.ModelInfo{
+		{
+			ID:                        "custom-gemini-banana-alias",
+			Object:                    "model",
+			OwnedBy:                   "google",
+			Type:                      "gemini",
+			MetadataModelID:           "gemini-nano-banana-2.1",
+			SupportedOutputModalities: []string{"text", "image"},
+		},
+		{
+			ID:              "vertex-alias-by-metadata",
+			Object:          "model",
+			OwnedBy:         "google",
+			Type:            "vertex",
+			MetadataModelID: "gemini-nano-banana-2.1",
+		},
+	})
+	t.Cleanup(func() {
+		modelRegistry.UnregisterClient(clientID)
+	})
+
+	for _, model := range []string{
+		"gemini-nano-banana-3",
+		"gemini-nano-banana-2.1",
+		"gemini/gemini-nano-banana-2.1",
+		"vertex/gemini-nano-banana-2.1",
+		"gemini-interactions/gemini-nano-banana-2.1",
+		"gemini-3-pro-image-preview",
+		"gemini-3.1-flash-image",
+		"antigravity/gemini-3.1-flash-image",
+		"gemini-2.5-flash-image",
+		"custom-gemini-banana-alias",
+		"vertex-alias-by-metadata",
+	} {
+		if !isSupportedImagesModel(model) {
+			t.Fatalf("expected %s to be supported", model)
+		}
+	}
+	for _, model := range []string{
+		"imagen-3.0-generate-002",
+		"gemini-2.5-flash",
+		"gemini-2.5-pro",
+	} {
+		if isSupportedImagesModel(model) {
+			t.Fatalf("expected %s to be rejected", model)
+		}
+	}
+}
+
 func TestCanonicalXAIImagesModelPreservesImage20(t *testing.T) {
 	for _, model := range []string{"grok-imagine-image-2.0", "xai/grok-imagine-image-2.0", "XAI/Grok-Imagine-Image-2.0"} {
 		if got := canonicalXAIImagesModel(model); got != xaiImages20Model {

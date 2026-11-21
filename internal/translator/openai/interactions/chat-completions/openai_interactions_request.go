@@ -6,6 +6,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/signature"
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/common"
+	geminicommon "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/gemini/common"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 )
 
@@ -357,7 +358,7 @@ func copyOpenAIChatGenerationConfigToInteractionsDoc(outDoc *ojson.Doc, root ojs
 			_ = outDoc.SetRaw("generation_config.stop_sequences", stop.Raw)
 		}
 	}
-	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() {
+	if toolChoice := root.Get("tool_choice"); toolChoice.Exists() && !isOpenAIChatImageGenerationToolChoice(toolChoice) {
 		if isAntigravityModel(model) && toolChoice.IsObject() {
 			tcRaw := []byte(toolChoice.Raw)
 			if fnName := toolChoice.Get("function.name").String(); fnName != "" {
@@ -376,12 +377,17 @@ func copyOpenAIChatGenerationConfigToInteractionsDoc(outDoc *ojson.Doc, root ojs
 	if responseFormat := root.Get("response_format"); responseFormat.Exists() {
 		_ = outDoc.SetRaw("response_format", responseFormat.Raw)
 	}
-	if modalities := root.Get("modalities"); modalities.Exists() {
-		_ = outDoc.SetRaw("response_modalities", modalities.Raw)
-	}
+	geminicommon.ApplyOpenAIImageFormatToInteractionsDoc(outDoc, root, model)
 	if serviceTier := root.Get("service_tier"); serviceTier.Exists() && serviceTier.Type == ojson.String {
 		_ = outDoc.Set("service_tier", serviceTier.String())
 	}
+}
+
+func isOpenAIChatImageGenerationToolChoice(toolChoice ojson.Result) bool {
+	if toolChoice.Type == ojson.String {
+		return strings.EqualFold(strings.TrimSpace(toolChoice.String()), "image_generation")
+	}
+	return toolChoice.IsObject() && strings.EqualFold(strings.TrimSpace(toolChoice.Get("type").String()), "image_generation")
 }
 
 func appendOpenAIChatToolsToInteractionsDoc(outDoc *ojson.Doc, tools ojson.Result, forAntigravity bool) {

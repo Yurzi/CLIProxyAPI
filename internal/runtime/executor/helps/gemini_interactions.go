@@ -178,7 +178,8 @@ func TranslateGeminiInteractionsRequestBody(ctx context.Context, cfg *config.Con
 	if opts.SourceFormat == "" || opts.SourceFormat == sdktranslator.FormatInteractions {
 		return bytes.Clone(payload), nil
 	}
-	return TranslateRequestReturningError(ctx, opts.Headers, cfg, opts.SourceFormat, sdktranslator.FormatInteractions, model, payload, stream, isCompat)
+	translateCtx := WithPayloadRequestPath(ctx, PayloadRequestPath(opts))
+	return TranslateRequestReturningError(translateCtx, opts.Headers, cfg, opts.SourceFormat, sdktranslator.FormatInteractions, model, payload, stream, isCompat)
 }
 
 // TranslateGeminiInteractionsRequestPair translates the working payload and the

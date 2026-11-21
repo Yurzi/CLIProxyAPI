@@ -25,6 +25,13 @@ type interactionsSyntheticReasoningState struct {
 	Done        bool
 }
 
+type interactionsCompletedImageItem struct {
+	ID           string
+	OutputFormat string
+	Result       string
+	OutputIndex  int
+}
+
 type interactionsToResponsesStreamState struct {
 	translatorcommon.ApplyPatchErrorState
 	ID                    string
@@ -42,6 +49,7 @@ type interactionsToResponsesStreamState struct {
 	ReasoningStopped      map[int]bool
 	PreStepReasoning      map[int][]*interactionsSyntheticReasoningState
 	TextOutputs           map[int]*strings.Builder
+	CompletedImages       []interactionsCompletedImageItem
 	Seq                   int
 	Done                  bool
 	Terminal              bool
@@ -191,40 +199,88 @@ func ConvertInteractionsResponseToOpenAIResponsesNonStream(ctx context.Context, 
 	}
 	var outputs [][]byte
 	fallbackItemPrefix := uuid.NewString()
-	stepIndex := 0
-	steps.ForEach(func(_, step ojson.Result) bool {
-		currentStepIndex := stepIndex
-		stepIndex++
-		if toolInputError != nil {
-			return false
-		}
-		if patchEnabled && step.Get("type").String() == "function_call" && step.Get("name").String() == "" {
-			toolInputError = fmt.Errorf("unresolved Interactions apply_patch call identity")
-			return false
-		}
-		if step.Get("type").String() == "function_call" && toolIdentityMap[step.Get("name").String()].ApplyPatch {
-			if !ojson.ValidBytes(rawJSON) {
-				toolInputError = fmt.Errorf("invalid Interactions apply_patch response JSON")
+	imageCounter := 0
+	if steps.Exists() && steps.IsArray() {
+		stepIndex := 0
+		steps.ForEach(func(_, step ojson.Result) bool {
+			currentStepIndex := stepIndex
+			stepIndex++
+			if toolInputError != nil {
 				return false
 			}
-			var patchCall translatorcommon.ApplyPatchCallState
-			if _, _, errFinishArguments := patchCall.FinishArguments(jsonStringValue(step.Get("arguments"), "{}")); errFinishArguments != nil {
-				toolInputError = errFinishArguments
+			if patchEnabled && step.Get("type").String() == "function_call" && step.Get("name").String() == "" {
+				toolInputError = fmt.Errorf("unresolved Interactions apply_patch call identity")
 				return false
 			}
+			if step.Get("type").String() == "function_call" && toolIdentityMap[step.Get("name").String()].ApplyPatch {
+				if !ojson.ValidBytes(rawJSON) {
+					toolInputError = fmt.Errorf("invalid Interactions apply_patch response JSON")
+					return false
+				}
+				var patchCall translatorcommon.ApplyPatchCallState
+				if _, _, errFinishArguments := patchCall.FinishArguments(jsonStringValue(step.Get("arguments"), "{}")); errFinishArguments != nil {
+					toolInputError = errFinishArguments
+					return false
+				}
+			}
+			if step.Get("type").String() == "function_call" {
+				if sig := interactionsThoughtSignature(step); sig != "" && !responsesOutputsEndWithReasoningSignature(outputs, sig) {
+					reasoningDoc := ojson.NewDocString(`{"type":"reasoning","encrypted_content":"","summary":[]}`)
+					_ = reasoningDoc.Set("encrypted_content", sig)
+					outputs = append(outputs, reasoningDoc.Bytes())
+				}
+			}
+			if step.Get("type").String() == "model_output" {
+				msgItem, imgItems := interactionsModelOutputToResponsesItems(step, fallbackItemPrefix, &imageCounter)
+				if len(msgItem) > 0 {
+					outputs = append(outputs, msgItem)
+				}
+				outputs = append(outputs, imgItems...)
+				return true
+			}
+			if item, ok := interactionsStepToResponsesOutput(step, currentStepIndex, fallbackItemPrefix, forAntigravity, toolIdentityMap); ok {
+				outputs = append(outputs, item)
+			}
+			return true
+		})
+	} else {
+		rawOutputs := root.Get("outputs")
+		if !rawOutputs.Exists() {
+			rawOutputs = root.Get("interaction.outputs")
 		}
-		if step.Get("type").String() == "function_call" {
-			if sig := interactionsThoughtSignature(step); sig != "" && !responsesOutputsEndWithReasoningSignature(outputs, sig) {
-				reasoningDoc := ojson.NewDocString(`{"type":"reasoning","encrypted_content":"","summary":[]}`)
-				_ = reasoningDoc.Set("encrypted_content", sig)
-				outputs = append(outputs, reasoningDoc.Bytes())
+		if rawOutputs.IsArray() {
+			var textParts [][]byte
+			rawOutputs.ForEach(func(_, output ojson.Result) bool {
+				if output.Get("type").String() == "thought" {
+					return true
+				}
+				if outFormat, b64Data, ok := interactionsImagePartData(output); ok {
+					outputs = append(outputs, buildInteractionsResponsesImageItem(fmt.Sprintf("ig_%s_%d", fallbackItemPrefix, imageCounter), outFormat, b64Data))
+					imageCounter++
+					return true
+				}
+				if content := output.Get("content"); content.Exists() {
+					msgItem, imgItems := interactionsContentToResponsesItems(content, "", fallbackItemPrefix, &imageCounter)
+					if len(msgItem) > 0 {
+						outputs = append(outputs, msgItem)
+					}
+					outputs = append(outputs, imgItems...)
+					return true
+				}
+				if text := firstNonEmpty(output.Get("text").String(), output.Get("content.text").String()); text != "" {
+					part := []byte(`{"type":"output_text","text":""}`)
+					part, _ = ojson.SetBytes(part, "text", text)
+					textParts = append(textParts, part)
+				}
+				return true
+			})
+			if len(textParts) > 0 {
+				itemDoc := ojson.NewDocString(`{"type":"message","role":"assistant","content":[]}`)
+				translatorcommon.SetRawArrayItemsDoc(itemDoc, "content", textParts)
+				outputs = append([][]byte{itemDoc.Bytes()}, outputs...)
 			}
 		}
-		if item, ok := interactionsStepToResponsesOutput(step, currentStepIndex, fallbackItemPrefix, forAntigravity, toolIdentityMap); ok {
-			outputs = append(outputs, item)
-		}
-		return true
-	})
+	}
 	if toolInputError != nil {
 		if param != nil {
 			state := &translatorcommon.ApplyPatchErrorState{}
@@ -348,6 +404,9 @@ func convertInteractionsEventToResponses(modelName string, originalRequestRawJSO
 			return events
 		}
 		events = append(events, interactionsReconcileCompletedThoughts(steps, st)...)
+		if len(st.CompletedImages) == 0 {
+			events = append(events, emitInteractionsCompletedFallbackImages(root, st)...)
+		}
 		st.Terminal = true
 		return append(events, responsesCompletedEvent(modelName, root, st))
 	case "response.failed", "interaction.failed":
@@ -610,6 +669,49 @@ func interactionsStepDeltaToResponses(root ojson.Result, st *interactionsToRespo
 			}
 		}
 		return [][]byte{responsesFunctionCallArgumentsDeltaToResponses(index, st.ItemIDs[index], arguments, st)}
+	case "image":
+		if st.ItemTypes[index] == "thought" {
+			return nil
+		}
+		if outFormat, b64Data, ok := interactionsImagePartData(delta); ok {
+			return emitInteractionsResponsesImageStreamItem(index, outFormat, b64Data, st)
+		}
+		return nil
+	case "content":
+		if st.ItemTypes[index] == "thought" {
+			return nil
+		}
+		var events [][]byte
+		content := delta.Get("content")
+		extractPart := func(part ojson.Result) {
+			if outFormat, b64Data, ok := interactionsImagePartData(part); ok {
+				events = append(events, emitInteractionsResponsesImageStreamItem(index, outFormat, b64Data, st)...)
+				return
+			}
+			if text := firstNonEmpty(part.Get("text").String(), part.Get("content.text").String()); text != "" {
+				prefixEvents := flushPendingResponsesThoughtsBefore(index, st)
+				events = append(events, prefixEvents...)
+				outIdx := responsesStepOutputIndex(index, st)
+				payloadDoc := ojson.NewDocString(`{"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"","delta":""}`)
+				_ = payloadDoc.Set("sequence_number", nextResponsesSeq(st))
+				_ = payloadDoc.Set("output_index", outIdx)
+				_ = payloadDoc.Set("item_id", st.ItemIDs[index])
+				recordResponsesTextOutput(st, index, text)
+				_ = payloadDoc.Set("delta", text)
+				events = append(events, emitResponsesEvent("response.output_text.delta", payloadDoc.Bytes()))
+			}
+		}
+		if content.IsObject() {
+			extractPart(content)
+		} else if content.IsArray() {
+			content.ForEach(func(_, part ojson.Result) bool {
+				extractPart(part)
+				return true
+			})
+		} else if content.Type == ojson.String && content.String() != "" {
+			extractPart(content)
+		}
+		return events
 	default:
 		var prefixEvents [][]byte
 		if st.ItemTypes[index] != "thought" {
@@ -945,6 +1047,11 @@ func responsesOutputIndexUsed(candidate int, st *interactionsToResponsesStreamSt
 			if synth != nil && synth.Added && synth.OutputIndex == candidate {
 				return true
 			}
+		}
+	}
+	for _, img := range st.CompletedImages {
+		if img.OutputIndex == candidate {
+			return true
 		}
 	}
 	return false
@@ -1603,6 +1710,7 @@ func setResponsesCompletedOutputDoc(payloadDoc *ojson.Doc, st *interactionsToRes
 		}
 	}
 	var outputItems [][]byte
+	imageCursor := 0
 	for index := 0; index <= maxIndex; index++ {
 		for _, synth := range st.PreStepReasoning[index] {
 			if synth == nil || (synth.Signature == "" && synth.Summary == "") {
@@ -1614,10 +1722,22 @@ func setResponsesCompletedOutputDoc(payloadDoc *ojson.Doc, st *interactionsToRes
 		if !ok {
 			continue
 		}
+		if stepOutIdx, hasStepOutIdx := st.StepOutputIndexes[index]; hasStepOutIdx {
+			for imageCursor < len(st.CompletedImages) && st.CompletedImages[imageCursor].OutputIndex < stepOutIdx {
+				img := st.CompletedImages[imageCursor]
+				outputItems = append(outputItems, buildInteractionsResponsesImageItem(img.ID, img.OutputFormat, img.Result))
+				imageCursor++
+			}
+		}
 		item, ok := responsesCompletedOutputItem(index, itemType, st)
 		if ok {
 			outputItems = append(outputItems, item)
 		}
+	}
+	for imageCursor < len(st.CompletedImages) {
+		img := st.CompletedImages[imageCursor]
+		outputItems = append(outputItems, buildInteractionsResponsesImageItem(img.ID, img.OutputFormat, img.Result))
+		imageCursor++
 	}
 	if len(outputItems) > 0 {
 		translatorcommon.SetRawArrayItemsDoc(payloadDoc, "response.output", outputItems)
@@ -2658,4 +2778,246 @@ func (st *interactionsToResponsesStreamState) FinalizeToolInput() [][]byte {
 	st.Terminal = true
 	st.Seq++
 	return [][]byte{emitResponsesEvent("response.failed", translatorcommon.ApplyPatchFailure(st.ID, st.Seq))}
+}
+
+func interactionsImageOutputFormat(mimeType string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.Index(norm, ";"); semi >= 0 {
+		norm = strings.TrimSpace(norm[:semi])
+	}
+	switch norm {
+	case "image/jpeg", "image/jpg", "jpeg", "jpg":
+		return "jpeg", true
+	case "image/webp", "webp":
+		return "webp", true
+	case "image/gif", "gif":
+		return "gif", true
+	case "image/svg+xml", "svg":
+		return "svg", true
+	case "image/png", "png", "":
+		return "png", true
+	default:
+		return "", false
+	}
+}
+
+func interactionsImagePartData(part ojson.Result) (string, string, bool) {
+	if !part.Exists() {
+		return "", "", false
+	}
+	if inline := firstExisting(part.Get("inlineData"), part.Get("inline_data")); inline.Exists() {
+		data := strings.TrimSpace(inline.Get("data").String())
+		if data == "" {
+			return "", "", false
+		}
+		outFmt, ok := interactionsImageOutputFormat(firstNonEmpty(inline.Get("mimeType").String(), inline.Get("mime_type").String()))
+		if !ok {
+			return "", "", false
+		}
+		return outFmt, data, true
+	}
+	partType := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
+	if partType != "image" && partType != "image_url" && partType != "input_image" && partType != "output_image" {
+		return "", "", false
+	}
+	if data := strings.TrimSpace(part.Get("data").String()); data != "" {
+		outFmt, ok := interactionsImageOutputFormat(firstNonEmpty(part.Get("mime_type").String(), part.Get("mimeType").String()))
+		if !ok {
+			return "", "", false
+		}
+		return outFmt, data, true
+	}
+	rawURL := strings.TrimSpace(firstNonEmpty(part.Get("image_url.url").String(), part.Get("image_url").String(), part.Get("url").String()))
+	if strings.HasPrefix(strings.ToLower(rawURL), "data:") {
+		comma := strings.IndexByte(rawURL, ',')
+		if comma > 5 {
+			meta := rawURL[5:comma]
+			payload := strings.TrimSpace(rawURL[comma+1:])
+			if payload != "" && strings.Contains(strings.ToLower(meta), ";base64") {
+				mimeType := strings.TrimSpace(strings.SplitN(meta, ";", 2)[0])
+				if outFmt, ok := interactionsImageOutputFormat(mimeType); ok {
+					return outFmt, payload, true
+				}
+			}
+		}
+	}
+	return "", "", false
+}
+
+func buildInteractionsResponsesImageItem(itemID, outputFormat, data string) []byte {
+	if outputFormat == "" {
+		outputFormat = "png"
+	}
+	itemDoc := ojson.NewDocString(`{"id":"","type":"image_generation_call","status":"completed","output_format":"png","result":""}`)
+	_ = itemDoc.Set("id", itemID)
+	_ = itemDoc.Set("output_format", outputFormat)
+	_ = itemDoc.Set("result", data)
+	return itemDoc.Bytes()
+}
+
+func interactionsModelOutputToResponsesItems(step ojson.Result, fallbackItemPrefix string, imageCounter *int) ([]byte, [][]byte) {
+	stepID := firstNonEmpty(step.Get("id").String(), step.Get("step_id").String())
+	return interactionsContentToResponsesItems(step.Get("content"), stepID, fallbackItemPrefix, imageCounter)
+}
+
+func interactionsContentToResponsesItems(content ojson.Result, stepID, fallbackItemPrefix string, imageCounter *int) ([]byte, [][]byte) {
+	if !content.Exists() {
+		return nil, nil
+	}
+	if content.Type == ojson.String {
+		itemDoc := ojson.NewDocString(`{"type":"message","role":"assistant","content":[]}`)
+		if stepID != "" {
+			_ = itemDoc.Set("id", stepID)
+		}
+		part := []byte(`{"type":"output_text","text":""}`)
+		part, _ = ojson.SetBytes(part, "text", content.String())
+		translatorcommon.SetRawArrayItemsDoc(itemDoc, "content", [][]byte{part})
+		return itemDoc.Bytes(), nil
+	}
+	var msgParts [][]byte
+	var imageItems [][]byte
+	collectPart := func(part ojson.Result) {
+		if outFmt, b64Data, ok := interactionsImagePartData(part); ok {
+			idx := 0
+			if imageCounter != nil {
+				idx = *imageCounter
+				*imageCounter++
+			}
+			imageItems = append(imageItems, buildInteractionsResponsesImageItem(fmt.Sprintf("ig_%s_%d", fallbackItemPrefix, idx), outFmt, b64Data))
+			return
+		}
+		if converted, ok := interactionsContentPartToResponses(part, "assistant"); ok {
+			msgParts = append(msgParts, converted)
+		}
+	}
+	if content.IsObject() {
+		collectPart(content)
+	} else if content.IsArray() {
+		content.ForEach(func(_, part ojson.Result) bool {
+			collectPart(part)
+			return true
+		})
+	}
+	var msgItem []byte
+	if len(msgParts) > 0 {
+		itemDoc := ojson.NewDocString(`{"type":"message","role":"assistant","content":[]}`)
+		if stepID != "" {
+			_ = itemDoc.Set("id", stepID)
+		}
+		translatorcommon.SetRawArrayItemsDoc(itemDoc, "content", msgParts)
+		msgItem = itemDoc.Bytes()
+	}
+	return msgItem, imageItems
+}
+
+func interactionsNextAvailableOutputIndex(start int, st *interactionsToResponsesStreamState) int {
+	outIdx := start
+	if outIdx < 0 {
+		outIdx = 0
+	}
+	for responsesOutputIndexUsed(outIdx, st) {
+		outIdx++
+	}
+	return outIdx
+}
+
+func emitInteractionsResponsesImageStreamItem(stepIndex int, outFormat, data string, st *interactionsToResponsesStreamState) [][]byte {
+	events := flushPendingResponsesThoughtsBefore(stepIndex, st)
+	if outFormat == "" {
+		outFormat = "png"
+	}
+	startIdx := 0
+	if stepOutIdx, ok := st.StepOutputIndexes[stepIndex]; ok {
+		startIdx = stepOutIdx + 1
+	} else {
+		startIdx = stepIndex + st.OutputIndexOffset
+	}
+	outIdx := interactionsNextAvailableOutputIndex(startIdx, st)
+	st.OutputIndexOffset++
+	respID := st.ID
+	if respID == "" {
+		respID = st.ItemIDPrefix
+	}
+	itemID := fmt.Sprintf("ig_%s_%d", respID, outIdx)
+
+	addedDoc := ojson.NewDocString(`{"type":"response.output_item.added","sequence_number":0,"output_index":0,"item":{"id":"","type":"image_generation_call","status":"in_progress","output_format":"png","result":""}}`)
+	_ = addedDoc.Set("sequence_number", nextResponsesSeq(st))
+	_ = addedDoc.Set("output_index", outIdx)
+	_ = addedDoc.Set("item.id", itemID)
+	_ = addedDoc.Set("item.output_format", outFormat)
+
+	doneDoc := ojson.NewDocString(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"image_generation_call","status":"completed","output_format":"png","result":""}}`)
+	_ = doneDoc.Set("sequence_number", nextResponsesSeq(st))
+	_ = doneDoc.Set("output_index", outIdx)
+	_ = doneDoc.Set("item.id", itemID)
+	_ = doneDoc.Set("item.output_format", outFormat)
+	_ = doneDoc.Set("item.result", data)
+
+	st.CompletedImages = append(st.CompletedImages, interactionsCompletedImageItem{
+		ID:           itemID,
+		OutputFormat: outFormat,
+		Result:       strings.Clone(data),
+		OutputIndex:  outIdx,
+	})
+	return append(events, emitResponsesEvent("response.output_item.added", addedDoc.Bytes()), emitResponsesEvent("response.output_item.done", doneDoc.Bytes()))
+}
+
+func emitInteractionsCompletedFallbackImages(root ojson.Result, st *interactionsToResponsesStreamState) [][]byte {
+	var events [][]byte
+	steps := firstExisting(root.Get("interaction.steps"), root.Get("steps"))
+	if steps.IsArray() {
+		steps.ForEach(func(key, step ojson.Result) bool {
+			if step.Get("type").String() != "model_output" {
+				return true
+			}
+			stepIdx := int(key.Int())
+			if content := step.Get("content"); content.Exists() {
+				if content.IsObject() {
+					if outFmt, b64Data, ok := interactionsImagePartData(content); ok {
+						events = append(events, emitInteractionsResponsesImageStreamItem(stepIdx, outFmt, b64Data, st)...)
+					}
+				} else if content.IsArray() {
+					content.ForEach(func(_, part ojson.Result) bool {
+						if outFmt, b64Data, ok := interactionsImagePartData(part); ok {
+							events = append(events, emitInteractionsResponsesImageStreamItem(stepIdx, outFmt, b64Data, st)...)
+						}
+						return true
+					})
+				}
+			}
+			return true
+		})
+		if len(events) > 0 {
+			return events
+		}
+	}
+	outputs := firstExisting(root.Get("interaction.outputs"), root.Get("outputs"))
+	if outputs.IsArray() {
+		stepIdx := len(st.ItemTypes)
+		outputs.ForEach(func(_, output ojson.Result) bool {
+			if output.Get("type").String() == "thought" {
+				return true
+			}
+			if outFmt, b64Data, ok := interactionsImagePartData(output); ok {
+				events = append(events, emitInteractionsResponsesImageStreamItem(stepIdx, outFmt, b64Data, st)...)
+				return true
+			}
+			if content := output.Get("content"); content.Exists() {
+				if content.IsObject() {
+					if outFmt, b64Data, ok := interactionsImagePartData(content); ok {
+						events = append(events, emitInteractionsResponsesImageStreamItem(stepIdx, outFmt, b64Data, st)...)
+					}
+				} else if content.IsArray() {
+					content.ForEach(func(_, part ojson.Result) bool {
+						if outFmt, b64Data, ok := interactionsImagePartData(part); ok {
+							events = append(events, emitInteractionsResponsesImageStreamItem(stepIdx, outFmt, b64Data, st)...)
+						}
+						return true
+					})
+				}
+			}
+			return true
+		})
+	}
+	return events
 }
